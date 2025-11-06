@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Photo detail</title>
+    <link
+      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css"
+      rel="stylesheet"
+      integrity="sha384-T3c6CoIi6uLrA9TneNEoa7RxnatzjcDSCmG1MXxSR1GAsXEV/Dwwykc2MPK8M2HN"
+      crossorigin="anonymous"
+    />
+    <style>
+      body.detail-bg {
+        transition: background-color 300ms ease;
+      }
+      .photo-wrap {
+        max-width: 900px;
+        margin: 2rem auto;
+      }
+    </style>
+  </head>
+  <body class="bg-light">
+    <div class="container photo-wrap">
+      <a href="pexels-start.html" class="btn btn-link">← Back</a>
+      <div id="detail" class="card">
+        <div class="card-body text-center">
+          <div id="loading">Loading...</div>
+          <img id="detailImg" src="" alt="" class="img-fluid d-none" />
+          <h3 id="photographer" class="mt-3"></h3>
+          <a
+            id="photographerLink"
+            href="#"
+            target="_blank"
+            rel="noopener"
+            class="d-block mb-3"
+          ></a>
+        </div>
+      </div>
+    </div>
+
+    <!--
+    ═══════════════════════════════════════════════════════════════════════════
+    DETAIL PAGE - Pagina di dettaglio foto con background colore medio
+    ═══════════════════════════════════════════════════════════════════════════
+    
+    RESPONSABILITÀ:
+    - Mostrare i dettagli di una singola foto (immagine, fotografo, link)
+    - Estrarre il colore medio/dominante e applicarlo come sfondo pagina
+    - Adattare il colore del testo per mantenere contrasto leggibile
+    - Gestire errori (foto non trovata, API fallita)
+    
+    COME ARRIVIAMO QUI:
+    - User clicca su immagine o titolo in pexels-start.html
+    - main.js naviga a: detail.html?id=325490
+    - Questa pagina legge l'id dalla query string
+    - Chiama API per ottenere dettagli foto
+    
+    EXTRA IMPLEMENTATO:
+    - Colore sfondo dalla foto (avg_color dall'API o canvas extraction)
+    - Contrasto automatico del testo (chiaro su scuro, scuro su chiaro)
+    
+    PATTERN UTILIZZATI:
+    - Inline module script (type="module") per import ES6
+    - URLSearchParams per leggere query string
+    - Canvas API per estrazione colore medio (fallback se API non fornisce)
+    - Luminance calculation per accessibilità contrasto
+    ═══════════════════════════════════════════════════════════════════════════
+    -->
+    <script type="module">
+      // ─────────────────────────────────────────────────────────────────────
+      // IMPORTS
+      // ─────────────────────────────────────────────────────────────────────
+      import { fetchPhotoById } from "./src/apiService.js";
+
+      // ─────────────────────────────────────────────────────────────────────
+      // HELPER FUNCTIONS
+      // ─────────────────────────────────────────────────────────────────────
+
+      /**
+       * Legge il parametro 'id' dalla query string dell'URL
+       *
+       * ESEMPIO URL: detail.html?id=325490
+       *
+       * COME FUNZIONA:
+       * 1. window.location.search = "?id=325490" (parte query dell'URL)
+       * 2. URLSearchParams parsa la stringa in mappa chiave-valore
+       * 3. .get("id") restituisce il valore associato alla chiave "id"
+       *
+       * PERCHÉ URLSearchParams?
+       * - Gestisce automaticamente decode (%20 → spazio, etc.)
+       * - API standard moderna (no regex manuale)
+       * - Supporta query multiple: ?id=123&page=2&sort=date
+       *
+       * @returns {string|null} - ID della foto o null se mancante
+       */
+      function getIdFromQuery() {
+        const params = new URLSearchParams(window.location.search);
+        return params.get("id");
+      }
+
+      /**
+       * Estrae il colore medio RGB da un'immagine usando Canvas API
+       *
+       * ALGORITMO:
+       * 1. Crea un canvas virtuale (non visibile, solo in memoria)
+       * 2. Ridimensiona immagine a dimensioni piccole (es. 100x67 px)
+       *    → Riduce i pixel da elaborare (performance)
+       *    → Mantiene aspect ratio originale
+       * 3. Disegna immagine ridimensionata sul canvas
+       * 4. Legge i dati pixel (array RGBA: [r,g,b,a, r,g,b,a, ...])
+       * 5. Calcola la media di tutti i valori R, G, B
+       * 6. Restituisce l'RGB medio
+       *
+       * PERCHÉ DOWNSCALE?
+       * - Immagine 4000x3000 = 12 milioni di pixel → lento!
+       * - Immagine 100x67 = 6700 pixel → veloce!
+       * - Il colore medio non cambia significativamente
+       *
+       * GESTIONE CORS:
+       * - Se l'immagine è su dominio diverso senza CORS headers,
+       *   canvas.getImageData() lancia errore (tainted canvas)
+       * - In quel caso restituiamo null e usiamo fallback
+       *
+       * FORMULA MATEMATICA:
+       * RGB_medio = Σ(tutti_i_pixel_RGB) / numero_pixel
+       *
+       * @param {HTMLImageElement} img - Elemento immagine caricato
+       * @param {number} downscale - Larghezza target per downscale (default 100px)
+       * @returns {Promise<{r, g, b}>|null} - Colore RGB medio o null se errore
+       */
+      async function getAverageColorFromImage(img, downscale = 100) {
+        // ─── 1. CREA CANVAS VIRTUALE ───────────────────────────────────────
+        const canvas = document.createElement("canvas"); // Non appeso al DOM
+        const ctx = canvas.getContext("2d");
+
+        // ─── 2. CALCOLA DIMENSIONI DOWNSCALE (preserva aspect ratio) ───────
+        const ratio = img.naturalWidth / img.naturalHeight || 1;
+        let w = downscale;
+        let h = Math.round(downscale / ratio);
+        if (h < 1) h = 1; // Evita altezza zero
+        canvas.width = w;
+        canvas.height = h;
+
+        try {
+          // ─── 3. DISEGNA IMMAGINE RIDIMENSIONATA ─────────────────────────
+          // Ridimensiona da (naturalWidth x naturalHeight) a (w x h)
+          ctx.drawImage(img, 0, 0, w, h);
+
+          // ─── 4. LEGGI PIXEL DATA ────────────────────────────────────────
+          // Restituisce Uint8ClampedArray: [r,g,b,a, r,g,b,a, ...]
+          // Ogni pixel = 4 bytes (Red, Green, Blue, Alpha)
+          const data = ctx.getImageData(0, 0, w, h).data;
+
+          // ─── 5. CALCOLA MEDIA RGB ───────────────────────────────────────
+          let r = 0,
+            g = 0,
+            b = 0,
+            count = 0;
+
+          // Loop su tutti i pixel (step di 4 perché ogni pixel = RGBA)
+          const step = 1; // Possiamo aumentare per sampling più veloce
+          for (let i = 0; i < data.length; i += 4 * step) {
+            r += data[i]; // Componente Red
+            g += data[i + 1]; // Componente Green
+            b += data[i + 2]; // Componente Blue
+            // data[i + 3] è Alpha (trasparenza) - non usato
+            count++;
+          }
+
+          // ─── 6. CALCOLA MEDIA E RESTITUISCI ─────────────────────────────
+          if (count === 0) return null; // Evita divisione per zero
+          r = Math.round(r / count);
+          g = Math.round(g / count);
+          b = Math.round(b / count);
+          return { r, g, b };
+        } catch (err) {
+          // ─── GESTIONE ERRORI CORS/CANVAS ───────────────────────────────
+          // Canvas "tainted" → getImageData() non permesso
+          console.warn(
+            "Could not extract colors from image (CORS or other):",
+            err
+          );
+          return null; // Fallback: non applicare colore
+        }
+      }
+
+      /**
+       * Funzione principale: carica foto e applica colore sfondo
+       *
+       * FLUSSO COMPLETO:
+       * 1. Legge ID dalla query string
+       * 2. Chiama API per ottenere dettagli foto
+       * 3. Mostra immagine, fotografo e link
+       * 4. EXTRA: Applica colore medio come sfondo
+       *    - OPZIONE A: Usa avg_color dall'API (se disponibile)
+       *    - OPZIONE B: Estrae colore con canvas (fallback)
+       * 5. Adatta contrasto testo (luminance calculation)
+       *
+       * PERCHÉ PREFERIRE avg_color DALL'API?
+       * - Più affidabile (già calcolato server-side)
+       * - Evita problemi CORS
+       * - Più veloce (no canvas processing)
+       *
+       * FORMULA LUMINANCE (WCAG):
+       * L = 0.2126*R + 0.7152*G + 0.0722*B
+       * - Peso maggiore al verde (occhio umano più sensibile)
+       * - Se L < 140 → sfondo scuro → testo chiaro (#ffffff)
+       * - Se L >= 140 → sfondo chiaro → testo scuro (#111827)
+       */
+      async function init() {
+        // ─── 1. LEGGI ID DALLA QUERY STRING ────────────────────────────────
+        const id = getIdFromQuery();
+        if (!id) {
+          // ID mancante: mostra errore e interrompi
+          return (document.getElementById("loading").textContent =
+            "Missing id");
+        }
+
+        try {
+          // ─── 2. CHIAMATA API ──────────────────────────────────────────────
+          const data = await fetchPhotoById(id);
+          console.log("📸 Fetched photo data:", data);
+
+          // ─── 3. NASCONDI LOADING, MOSTRA CONTENUTO ───────────────────────
+          document.getElementById("loading").classList.add("d-none");
+
+          // ─── 4. IMPOSTA IMMAGINE ──────────────────────────────────────────
+          const img = document.getElementById("detailImg");
+
+          // crossOrigin="anonymous" richiede CORS headers al server
+          // Se il server li fornisce, canvas.getImageData() funziona
+          // Se NON li fornisce, getImageData() fallisce ma immagine si vede
+          img.crossOrigin = "anonymous";
+
+          img.src = data.src.large || data.src.original;
+          img.alt = data.alt || `Photo by ${data.photographer}`;
+          img.classList.remove("d-none"); // Rendi visibile
+
+          // ─── 5. IMPOSTA INFO FOTOGRAFO ────────────────────────────────────
+          document.getElementById("photographer").textContent =
+            data.photographer || "";
+
+          const link = document.getElementById("photographerLink");
+          link.href = data.photographer_url || data.url || "#";
+          link.textContent = data.photographer_url || data.url || "";
+
+          // ─────────────────────────────────────────────────────────────────
+          // ─── EXTRA: COLORE SFONDO DALLA FOTO ─────────────────────────────
+          // ─────────────────────────────────────────────────────────────────
+
+          console.log("🎨 Checking for avg_color:", data.avg_color);
+
+          if (data.avg_color) {
+            // ═══ OPZIONE A: USA COLORE DALL'API ═══
+            const hex = data.avg_color; // es. "#595E69"
+            console.log("✅ Using API-provided avg_color:", hex);
+
+            // Rimuovi classe Bootstrap bg-light (altrimenti sovrascrive)
+            document.body.classList.remove("bg-light");
+            document.body.classList.add("detail-bg"); // Per transition CSS
+            document.body.style.backgroundColor = hex;
+            console.log("🖌️ Applied background color:", hex);
+
+            // ─── CALCOLA LUMINANCE E ADATTA TESTO ─────────────────────────
+            const parsed = hex.replace("#", ""); // "595E69"
+            if (parsed.length === 6) {
+              // Converti hex → RGB (base 16)
+              const r = parseInt(parsed.substring(0, 2), 16); // "59" → 89
+              const g = parseInt(parsed.substring(2, 4), 16); // "5E" → 94
+              const b = parseInt(parsed.substring(4, 6), 16); // "69" → 105
+
+              // Formula WCAG per luminance relativa
+              const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+              // Scegli testo chiaro o scuro per contrasto
+              const textColor = luminance < 140 ? "#ffffff" : "#111827";
+
+              const cardBody = document.querySelector(".card-body");
+              if (cardBody) {
+                cardBody.style.color = textColor;
+                console.log("📝 Text color adjusted to:", textColor);
+              }
+            }
+          } else {
+            // ═══ OPZIONE B: CANVAS EXTRACTION (fallback) ═══
+            console.log(
+              "⚠️ No avg_color in API response, attempting canvas extraction..."
+            );
+
+            try {
+              // ─── ASPETTA CHE IMMAGINE SIA CARICATA ──────────────────────
+              await new Promise((resolve, reject) => {
+                if (img.complete && img.naturalWidth !== 0) return resolve();
+                img.onload = () => resolve();
+                img.onerror = (e) => reject(new Error("Image failed to load"));
+              });
+
+              console.log("🖼️ Image loaded, starting canvas extraction...");
+
+              // ─── ESTRAI COLORE MEDIO ────────────────────────────────────
+              const avg = await getAverageColorFromImage(img, 80);
+
+              if (avg) {
+                const rgb = `rgb(${avg.r}, ${avg.g}, ${avg.b})`;
+                console.log("✅ Canvas extraction successful, color:", rgb);
+
+                // Applica sfondo
+                document.body.classList.remove("bg-light");
+                document.body.classList.add("detail-bg");
+                document.body.style.backgroundColor = rgb;
+
+                // Calcola luminance e adatta testo
+                const luminance =
+                  0.2126 * avg.r + 0.7152 * avg.g + 0.0722 * avg.b;
+                const textColor = luminance < 140 ? "#ffffff" : "#111827";
+
+                const cardBody = document.querySelector(".card-body");
+                if (cardBody) {
+                  cardBody.style.color = textColor;
+                  console.log("📝 Text color adjusted to:", textColor);
+                }
+              } else {
+                // Canvas extraction fallita (CORS)
+                console.warn(
+                  "❌ Canvas color extraction returned null (likely CORS)"
+                );
+              }
+            } catch (err) {
+              // Errore durante extraction
+              console.warn("❌ Color extraction failed:", err.message);
+            }
+          }
+        } catch (err) {
+          // ─── GESTIONE ERRORI API ──────────────────────────────────────────
+          document.getElementById("loading").textContent =
+            "Error loading photo: " + err.message;
+        }
+      }
+
+      // ─────────────────────────────────────────────────────────────────────
+      // AVVIO AUTOMATICO
+      // ─────────────────────────────────────────────────────────────────────
+
+      /**
+       * Esegui init() appena il modulo viene caricato
+       * Non serve aspettare DOMContentLoaded perché il <script> è in fondo
+       */
+      init();
+    </script>
+  </body>
+</html>
